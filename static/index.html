@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AynaSes Mobil</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+        body { background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+        header { padding: 14px; text-align: center; background: #1e293b; font-size: 1.2rem; font-weight: 700; }
+        #video-container { position: relative; flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+        video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+        #status-overlay {
+            position: absolute; bottom: 20px; left: 16px; right: 16px;
+            background: rgba(15, 23, 42, 0.85); border: 2px solid #38bdf8;
+            padding: 16px; border-radius: 16px; text-align: center; font-size: 1.15rem; font-weight: 600;
+        }
+        .controls { display: flex; gap: 12px; padding: 16px; background: #1e293b; }
+        button {
+            flex: 1; padding: 18px; font-size: 1.1rem; font-weight: 700; border: none; border-radius: 14px; cursor: pointer;
+        }
+        #start-btn { background: #22c55e; color: #052e16; }
+        #cal-btn { background: #f59e0b; color: #451a03; }
+    </style>
+</head>
+<body>
+    <header>AynaSes - Sesli Öz-Bakım Asistanı</header>
+
+    <div id="video-container">
+        <video id="video" autoplay playsinline muted></video>
+        <div id="status-overlay" role="status" aria-live="polite">
+            Başlamak için yeşil Başlat butonuna dokunun.
+        </div>
+    </div>
+
+    <div class="controls">
+        <button id="start-btn" onclick="startSystem()">Başlat</button>
+        <button id="cal-btn" onclick="resetCalibration()">Yüzü Yeniden Tara</button>
+    </div>
+
+    <canvas id="canvas" style="display:none;"></canvas>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const statusBox = document.getElementById('status-overlay');
+        let isRunning = false;
+        let lastSpoken = "";
+        let lastSpokenTime = 0;
+
+        function speakTurkish(text, force = false) {
+            const now = Date.now();
+            if (!force) {
+                if (text === lastSpoken && (now - lastSpokenTime) < 6500) return;
+                if ((now - lastSpokenTime) < 3200) return;
+            }
+            lastSpoken = text;
+            lastSpokenTime = now;
+
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'tr-TR';
+            utterance.rate = 1.05;
+            window.speechSynthesis.speak(utterance);
+        }
+
+        async function startSystem() {
+            if (isRunning) return;
+            try {
+                // Doğrudan iPhone ÖN KAMERASINI aç
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { exact: "user" }, width: { ideal: 640 }, height: { ideal: 480 } },
+                    audio: false
+                });
+                video.srcObject = stream;
+                isRunning = true;
+                speakTurkish("Ön kamera açıldı. Lütfen telefonu yüzünüze tutun.", true);
+                setInterval(sendFrame, 450);
+            } catch (err) {
+                // Bazı tarayıcılarda exact yerine standart user moduna düş
+                try {
+                    const fallbackStream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: "user" },
+                        audio: false
+                    });
+                    video.srcObject = fallbackStream;
+                    isRunning = true;
+                    speakTurkish("Ön kamera açıldı.", true);
+                    setInterval(sendFrame, 450);
+                } catch (e) {
+                    statusBox.innerText = "Kamera izni verilmedi: " + e.message;
+                }
+            }
+        }
+
+        async function resetCalibration() {
+            await fetch('/reset-profile', { method: 'POST' });
+            speakTurkish("Yüz profili sıfırlandı. Yeniden tarama için karşıya bakın.", true);
+        }
+
+        async function sendFrame() {
+            if (!isRunning || video.readyState !== 4) return;
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            // Ayna simetrisini koruyarak çiz
+            ctx.translate(canvas.width, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            canvas.toBlob(async (blob) => {
+                const formData = new FormData();
+                formData.append('file', blob, 'frame.jpg');
+
+                try {
+                    const res = await fetch('/analyze', { method: 'POST', body: formData });
+                    const data = await res.json();
+                    statusBox.innerText = data.message;
+                    statusBox.style.borderColor = data.alert ? "#ef4444" : "#22c55e";
+                    if (data.speak) {
+                        speakTurkish(data.message, data.force_speak);
+                    }
+                } catch (e) {
+                    console.error(e);
+                }
+            }, 'image/jpeg', 0.75);
+        }
+    </script>
+</body>
+</html>
